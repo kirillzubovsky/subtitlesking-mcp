@@ -187,7 +187,7 @@ case "$cmd" in
     echo -e "${BLUE}▸ MCP endpoint${NC}"
     ssh "$SERVER_USER@$SERVER_HOST" "
       printf '  local /mcp (GET):  '
-      curl -s -o /dev/null -w 'HTTP %{http_code}\n' http://localhost:${PORT}/mcp
+      curl -s -o /dev/null -w 'HTTP %{http_code} (405 expected)\n' http://localhost:${PORT}/mcp
       printf '  local tools/list:  '
       RESP=\$(curl -s -X POST http://localhost:${PORT}/mcp \
         -H 'Content-Type: application/json' \
@@ -195,7 +195,7 @@ case "$cmd" in
       echo \"\$RESP\" | grep -oE '\"name\":\"[a-z_]+\"' | sed 's/\"name\":\"//;s/\"//' | tr '\n' ' '
       echo
     "
-    PUBLIC=$(curl -s -o /dev/null -w "%{http_code}" "https://${DOMAIN}/mcp" 2>/dev/null || echo "000")
+    PUBLIC=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "https://${DOMAIN}/mcp" 2>/dev/null || echo "000")
     if [ "$PUBLIC" = "200" ]; then
       echo -e "  public /mcp:       ${GREEN}HTTP 200${NC}"
     else
@@ -297,11 +297,11 @@ EOF
     # Local /mcp probe
     echo -e "${BLUE}▸ Local /mcp probe${NC}"
     ssh "$SERVER_USER@$SERVER_HOST" "
-      curl -s -o /dev/null -w '  http://localhost:${PORT}/mcp → HTTP %{http_code}\n' http://localhost:${PORT}/mcp
+      curl -s -o /dev/null -w '  POST http://localhost:${PORT}/mcp tools/list → HTTP %{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' http://localhost:${PORT}/mcp
     "
 
     # Public probe
-    PUBLIC=$(curl -s -o /dev/null -w "%{http_code}" "https://${DOMAIN}/mcp" 2>/dev/null || echo "000")
+    PUBLIC=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "https://${DOMAIN}/mcp" 2>/dev/null || echo "000")
     if [ "$PUBLIC" = "200" ]; then
       echo -e "  ${GREEN}https://${DOMAIN}/mcp → HTTP 200${NC}"
     else

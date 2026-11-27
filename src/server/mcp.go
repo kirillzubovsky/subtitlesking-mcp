@@ -150,25 +150,21 @@ var mcpTools = []map[string]any{
 
 func handleMCP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, MCP-Protocol-Version, Mcp-Session-Id")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"name":            mcpServerName,
-			"version":         mcpServerVersion,
-			"protocolVersion": mcpProtocolVersion,
-			"transport":       "streamable-http",
-		})
-		return
-	}
+	// Streamable HTTP: a server that does not offer an SSE stream MUST answer
+	// GET with 405. The old 200 discovery doc made Claude Code treat GET as a
+	// live stream that kept closing, so it reconnected about once a second.
+	// DELETE (session termination) is also unsupported: this transport is
+	// stateless.
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed: this MCP endpoint accepts POST only (no SSE stream)", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -177,6 +173,8 @@ func handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeMCPErr(w, nil, -32700, "could not read request body")
 		return
 	}
+
+	logMCPRequest(clientIP(r), body)
 
 	var req mcpRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -238,6 +236,98 @@ func handleMCP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeMCPErr(w, req.ID, -32601, "method not found: "+req.Method)
 	}
+}
+
+// ── Request logging ──────────────────────────────────────────────────────────
+
+// logMCPRequest writes one log line per JSON-RPC message: the method name and,
+// for tools/call, the tool name. It never logs bodies, params, arguments, or
+// tokens. Batches log one line per element; unparseable bodies log a marker.
+func logMCPRequest(ip string, body []byte) {
+	for _, e := range summarizeMCPBody(body) {
+		if e.tool != "" {
+			log.Printf("mcp: rpc method=%s tool=%s ip=%s", e.method, e.tool, ip)
+		} else {
+			log.Printf("mcp: rpc method=%s ip=%s", e.method, ip)
+		}
+	}
+}
+
+type mcpLogEntry struct{ method, tool string }
+
+func summarizeMCPBody(body []byte) []mcpLogEntry {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return []mcpLogEntry{{method: "<empty>"}}
+	}
+	if trimmed[0] == '[' {
+		var batch []json.RawMessage
+		if err := json.Unmarshal(trimmed, &batch); err != nil {
+			return []mcpLogEntry{{method: "<invalid-json>"}}
+		}
+		if len(batch) == 0 {
+			return []mcpLogEntry{{method: "<empty-batch>"}}
+		}
+		out := make([]mcpLogEntry, 0, len(batch))
+		for _, m := range batch {
+			e := summarizeMCPMessage(m)
+			e.method = "batch:" + e.method
+			out = append(out, e)
+		}
+		return out
+	}
+	return []mcpLogEntry{summarizeMCPMessage(trimmed)}
+}
+
+func summarizeMCPMessage(raw json.RawMessage) mcpLogEntry {
+	var m struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		// params may not be an object; retry for the method alone.
+		var mo struct {
+			Method string `json:"method"`
+		}
+		if err2 := json.Unmarshal(raw, &mo); err2 != nil {
+			return mcpLogEntry{method: "<invalid-json>"}
+		}
+		m.Method = mo.Method
+	}
+	e := mcpLogEntry{method: sanitizeLogToken(m.Method)}
+	if e.method == "" {
+		e.method = "<none>"
+	}
+	if m.Method == "tools/call" {
+		e.tool = sanitizeLogToken(m.Params.Name)
+		if e.tool == "" {
+			e.tool = "<none>"
+		}
+	}
+	return e
+}
+
+// sanitizeLogToken keeps client-supplied names log-safe: short, and limited to
+// characters that appear in real method and tool names.
+func sanitizeLogToken(s string) string {
+	const max = 64
+	var b strings.Builder
+	for _, c := range s {
+		if b.Len() >= max {
+			b.WriteString("…")
+			break
+		}
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '/', c == '_', c == '-', c == '.', c == '$':
+			b.WriteRune(c)
+		default:
+			b.WriteRune('?')
+		}
+	}
+	return b.String()
 }
 
 func writeMCPResult(w http.ResponseWriter, id any, result any) {

@@ -470,9 +470,14 @@ ok "New code is running"
 
 # ----- Local /mcp probe (does the HTTP MCP respond?)
 say "Probing localhost:${PORT}/mcp"
-PROBE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${PORT}/mcp" || echo "000")
-[ "$PROBE" = "200" ] || fail "/mcp returned HTTP $PROBE (expected 200)"
-ok "/mcp endpoint healthy"
+# GET /mcp is 405 by design (Streamable HTTP, no SSE), so probe with a POST
+# tools/list and require 200, plus a GET that must be 405.
+PROBE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "http://localhost:${PORT}/mcp" || echo "000")
+[ "$PROBE" = "200" ] || fail "POST /mcp tools/list returned HTTP $PROBE (expected 200)"
+GET_PROBE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${PORT}/mcp" || echo "000")
+[ "$GET_PROBE" = "405" ] || fail "GET /mcp returned HTTP $GET_PROBE (expected 405)"
+ok "/mcp endpoint healthy (POST 200, GET 405)"
 
 # ----- Backup binary for rollback
 cp "${BASE_DIR}/${APP_NAME}" "${BACKUP_DIR}/${APP_NAME}.deployed" 2>/dev/null || true
@@ -557,9 +562,10 @@ fi
 step "Public smoke test against https://${DOMAIN}"
 sleep 2
 
-PUBLIC_PROBE=$(curl -s -o /dev/null -w "%{http_code}" "https://${DOMAIN}/mcp" || echo "000")
+PUBLIC_PROBE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "https://${DOMAIN}/mcp" || echo "000")
 if [ "$PUBLIC_PROBE" = "200" ]; then
-  ok "https://${DOMAIN}/mcp returned 200"
+  ok "https://${DOMAIN}/mcp POST tools/list returned 200"
 else
   warn "https://${DOMAIN}/mcp returned $PUBLIC_PROBE — could be DNS, nginx, or cert"
 fi
@@ -571,7 +577,7 @@ echo -e "${GREEN}═════════════════════
 echo -e "  Backup:  /root/backups/${APP_NAME}/${TS}/"
 echo -e "  Logs:    ssh ${SERVER_USER}@${SERVER_HOST} journalctl -u ${APP_NAME} -f"
 echo -e "  Status:  ssh ${SERVER_USER}@${SERVER_HOST} systemctl status ${APP_NAME}"
-echo -e "  Probe:   curl https://${DOMAIN}/mcp"
+echo -e "  Probe:   curl -X POST -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' https://${DOMAIN}/mcp"
 echo
 echo -e "  Tune limits via env vars on next deploy:"
 echo -e "    SUBTITLESKING_PRESIGN_LIMIT_PER_HOUR=${SUBTITLESKING_PRESIGN_LIMIT_PER_HOUR}"
